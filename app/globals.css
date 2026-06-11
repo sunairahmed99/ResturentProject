@@ -1,26 +1,60 @@
 @import "tailwindcss";
 
+/* ===== HIDE SCROLLBAR ===== */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* ===== CUSTOM SCROLLBAR FOR BODY ===== */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #f5f5f5; }
+::-webkit-scrollbar-thumb { background: #4A5E47; border-radius: 3px; }
+
+/* ===== KEYFRAME ANIMATIONS ===== */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slideIn {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.animate-fade-in { animation: fadeIn 0.6s ease forwards; }
+.animate-fade-in-up { animation: fadeInUp 0.7s ease forwards; }
+.animate-slide-in { animation: slideIn 0.5s ease forwards; }
+
+/* ===== BASE STYLES ===== */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --green-primary: #4A5E47;
+  --green-dark: #3D5040;
+  --accent: #C4956A;
+  --bg: #FAF8F4;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
+* { box-sizing: border-box; }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--bg);
+  color: #1A1A1A;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+/* ===== IMAGE CARD SHINE EFFECT ===== */
+.food-card-img {
+  transition: transform 0.4s ease;
+}
+.food-card-img:hover {
+  transform: scale(1.06);
+}
+
+/* ===== SLIDE TRANSITION ===== */
+.hero-slide-enter {
+  animation: fadeIn 0.7s ease forwards;
 }
