@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { io, Socket } from "socket.io-client";
 import {
   Send,
   Bot,
@@ -31,20 +30,23 @@ interface ChatThread {
   unread?: number;
 }
 
-let adminSocket: Socket | null = null;
-
 export default function ChatView() {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [replyText, setReplyText] = useState("");
-  const [connected, setConnected] = useState(false);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
+  const [sending, setSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLInputElement>(null);
+  const selectedUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedUserIdRef.current = selectedUserId;
+  }, [selectedUserId]);
 
   // ─── Load threads from DB ─────────────────────────────────────────────────
   const fetchThreads = async () => {
@@ -58,8 +60,8 @@ export default function ChatView() {
   };
 
   // ─── Load messages for selected user ─────────────────────────────────────
-  const fetchMessages = async (userId: string) => {
-    setLoadingMessages(true);
+  const fetchMessages = async (userId: string, silent = false) => {
+    if (!silent) setLoadingMessages(true);
     try {
       const res = await fetch(`/api/chats?userId=${userId}`);
       const json = await res.json();
@@ -74,106 +76,45 @@ export default function ChatView() {
         setMessages(mapped);
       }
     } catch {}
-    setLoadingMessages(false);
+    if (!silent) setLoadingMessages(false);
   };
 
-  // ─── Init Socket ──────────────────────────────────────────────────────────
+  // ─── Init ─────────────────────────────────────────────────────────────────
   useEffect(() => {
     fetchThreads();
-
-    adminSocket = io({ path: "/socket.io" });
-
-    adminSocket.on("connect", () => {
-      setConnected(true);
-      adminSocket!.emit("admin_join");
-    });
-
-    adminSocket.on("disconnect", () => setConnected(false));
-
-    // New message from any user
-    adminSocket.on("receive_message", (msg: Message) => {
-      // Add to messages if this thread is open
-      if (msg.sender === "user") {
-        setMessages((prev) => {
-          if (selectedUserIdRef.current === msg.userId) {
-            return [...prev, msg];
-          }
-          return prev;
-        });
-
-        // Increment unread badge
-        setUnreadMap((prev) => ({
-          ...prev,
-          [msg.userId]: (prev[msg.userId] || 0) + 1,
-        }));
-
-        // Refresh thread list so latest message updates
-        setThreads((prev) => {
-          const exists = prev.find((t) => t._id === msg.userId);
-          if (exists) {
-            return [
-              {
-                ...exists,
-                latestMessage: msg.text,
-                latestSender: "user",
-                updatedAt: msg.timestamp,
-              },
-              ...prev.filter((t) => t._id !== msg.userId),
-            ];
-          }
-          // New thread
-          return [
-            {
-              _id: msg.userId,
-              userName: msg.userName,
-              latestMessage: msg.text,
-              latestSender: "user",
-              updatedAt: msg.timestamp,
-            },
-            ...prev,
-          ];
-        });
-      }
-
-      // Admin's own sent message
-      if (msg.sender === "admin") {
-        setMessages((prev) => {
-          if (
-            selectedUserIdRef.current === msg.userId &&
-            !prev.find(
-              (m) => m.timestamp === msg.timestamp && m.sender === "admin"
-            )
-          ) {
-            return [...prev, msg];
-          }
-          return prev;
-        });
-      }
-    });
-
-    return () => {
-      adminSocket?.disconnect();
-      adminSocket = null;
-    };
   }, []);
 
-  // ─── Polling Fallback for Admin ───────────────────────────────────────────
+  // ─── Polling – always active ───────────────────────────────────────────────
   useEffect(() => {
-    if (connected) return;
-
     const interval = setInterval(() => {
-      // Poll threads
+      // Always poll threads for latest messages
       fetch("/api/chats")
         .then((res) => res.json())
         .then((json) => {
-          if (json.success) {
-            setThreads((prev) => {
-              if (JSON.stringify(prev) !== JSON.stringify(json.data)) {
-                return json.data;
+          if (!json.success) return;
+
+          setThreads((prev) => {
+            // Detect new messages in threads (unread badge for admin)
+            json.data.forEach((newThread: ChatThread) => {
+              const oldThread = prev.find((t) => t._id === newThread._id);
+              if (
+                oldThread &&
+                oldThread.latestMessage !== newThread.latestMessage &&
+                newThread.latestSender !== "admin" &&
+                selectedUserIdRef.current !== newThread._id
+              ) {
+                setUnreadMap((u) => ({
+                  ...u,
+                  [newThread._id]: (u[newThread._id] || 0) + 1,
+                }));
               }
-              return prev;
             });
-          }
+
+            if (JSON.stringify(prev) !== JSON.stringify(json.data)) {
+              return json.data;
+            }
+            return prev;
+          });
         })
         .catch(() => {});
 
@@ -182,35 +123,30 @@ export default function ChatView() {
         fetch(`/api/chats?userId=${selectedUserIdRef.current}`)
           .then((res) => res.json())
           .then((json) => {
-            if (json.success) {
-              const mapped: Message[] = json.data.map((m: any) => ({
-                userId: m.userId,
-                userName: m.userName,
-                sender: m.sender,
-                text: m.text,
-                timestamp: m.createdAt,
-              }));
+            if (!json.success) return;
+            const mapped: Message[] = json.data.map((m: any) => ({
+              userId: m.userId,
+              userName: m.userName,
+              sender: m.sender,
+              text: m.text,
+              timestamp: m.createdAt,
+            }));
 
-              setMessages((prev) => {
-                if (prev.length !== mapped.length || prev[prev.length - 1]?.text !== mapped[mapped.length - 1]?.text) {
-                  return mapped;
-                }
-                return prev;
-              });
-            }
+            setMessages((prev) => {
+              const hasNew =
+                mapped.length !== prev.length ||
+                mapped[mapped.length - 1]?.text !==
+                  prev[prev.length - 1]?.text;
+              if (hasNew) return mapped;
+              return prev;
+            });
           })
           .catch(() => {});
       }
-    }, 4000);
+    }, 3000); // Poll every 3 seconds
 
     return () => clearInterval(interval);
-  }, [connected]);
-
-  // Ref to track selected userId inside socket listener closure
-  const selectedUserIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    selectedUserIdRef.current = selectedUserId;
-  }, [selectedUserId]);
+  }, []);
 
   // ─── Load messages on thread select ──────────────────────────────────────
   useEffect(() => {
@@ -227,13 +163,20 @@ export default function ChatView() {
   }, [messages]);
 
   const handleSendReply = async () => {
-    if (!replyText.trim() || !selectedUserId) return;
+    if (!replyText.trim() || !selectedUserId || sending) return;
     const text = replyText.trim();
     setReplyText("");
+    setSending(true);
 
-    if (connected) {
-      adminSocket?.emit("admin_message", { userId: selectedUserId, text });
-    }
+    // Optimistically add message
+    const optimisticMsg: Message = {
+      userId: selectedUserId,
+      userName: "Admin",
+      sender: "admin",
+      text,
+      timestamp: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
 
     // Save to DB
     const selectedThread = threads.find((t) => t._id === selectedUserId);
@@ -247,6 +190,8 @@ export default function ChatView() {
         userName: selectedThread?.userName || "Guest",
       }),
     }).catch(() => {});
+
+    setSending(false);
   };
 
   const formatTime = (ts: string) => {
@@ -298,13 +243,9 @@ export default function ChatView() {
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <div
-                className="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold bg-green-50 text-green-600"
-              >
-                <Circle
-                  className="w-2 h-2 fill-current text-green-500"
-                />
-                {connected ? "Live" : "Active"}
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold bg-green-50 text-green-600">
+                <Circle className="w-2 h-2 fill-current text-green-500" />
+                Active
               </div>
               <button
                 onClick={fetchThreads}
@@ -399,7 +340,7 @@ export default function ChatView() {
                 Chat Thread Select Karein
               </h3>
               <p className="text-xs text-gray-400 max-w-xs leading-relaxed">
-                Baayein taraf se kisi customer ka chat select karein aur real-time reply karein.
+                Baayein taraf se kisi customer ka chat select karein aur reply karein.
               </p>
             </div>
           </div>
@@ -487,17 +428,22 @@ export default function ChatView() {
                   onKeyDown={(e) => e.key === "Enter" && handleSendReply()}
                   placeholder={`${selectedThread?.userName || "Customer"} ko reply karein...`}
                   className="flex-1 px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-xs focus:outline-none focus:ring-2 focus:ring-[#4A5E47]/30 disabled:opacity-50"
+                  disabled={sending}
                 />
                 <button
                   onClick={handleSendReply}
-                  disabled={!replyText.trim()}
+                  disabled={!replyText.trim() || sending}
                   className="w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 shrink-0 cursor-pointer"
                   style={{
                     background:
                       "linear-gradient(135deg, #4A5E47 0%, #C4956A 100%)",
                   }}
                 >
-                  <Send className="w-4 h-4 text-white" />
+                  {sending ? (
+                    <Loader2 className="w-4 h-4 text-white animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4 text-white" />
+                  )}
                 </button>
               </div>
             </div>

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { io, Socket } from "socket.io-client";
 import {
   MessageSquare,
   X,
@@ -9,7 +8,6 @@ import {
   ChevronDown,
   Headphones,
   User,
-  Loader2,
 } from "lucide-react";
 
 interface Message {
@@ -19,8 +17,6 @@ interface Message {
   text: string;
   timestamp: string;
 }
-
-let socket: Socket | null = null;
 
 function getOrCreateUserId(): string {
   if (typeof window === "undefined") return "";
@@ -44,14 +40,19 @@ export default function ChatWidget() {
   const [userName, setUserName] = useState("");
   const [nameInput, setNameInput] = useState("");
   const [nameSet, setNameSet] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const userId = useRef<string>("");
+  const lastMsgCount = useRef<number>(0);
+  const isOpenRef = useRef<boolean>(false);
 
-  // ─── Init socket & load history ───────────────────────────────────────────
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  // ─── Init & load history ──────────────────────────────────────────────────
   useEffect(() => {
     userId.current = getOrCreateUserId();
     const savedName = getOrCreateUserName();
@@ -74,88 +75,58 @@ export default function ChatWidget() {
               timestamp: m.createdAt,
             }));
             setMessages(mapped);
+            lastMsgCount.current = mapped.length;
           }
         })
         .catch(() => {});
     }
-
-    // Connect socket
-    socket = io({ path: "/socket.io" });
-
-    socket.on("connect", () => {
-      setConnected(true);
-      if (userId.current && savedName) {
-        socket!.emit("user_join", {
-          userId: userId.current,
-          userName: savedName,
-        });
-      }
-    });
-
-    socket.on("disconnect", () => setConnected(false));
-
-    socket.on("receive_message", (msg: Message) => {
-      if (msg.sender === "admin") {
-        setMessages((prev) => [...prev, msg]);
-        setIsTyping(false);
-        if (!isOpen) setUnreadCount((c) => c + 1);
-        // Save admin reply to DB
-        fetch("/api/chats", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            userId: msg.userId,
-            sender: "admin",
-            text: msg.text,
-            userName: "Admin",
-          }),
-        }).catch(() => {});
-      }
-    });
-
-    socket.on("admin_typing", () => {
-      setIsTyping(true);
-      setTimeout(() => setIsTyping(false), 3000);
-    });
-
-    return () => {
-      socket?.disconnect();
-      socket = null;
-    };
   }, []);
 
-  // ─── Polling Fallback ──────────────────────────────────────────────────────
+  // ─── Polling – always active ───────────────────────────────────────────────
   useEffect(() => {
-    if (connected) return;
-
     const interval = setInterval(() => {
-      if (userId.current && nameSet) {
-        fetch(`/api/chats?userId=${userId.current}`)
-          .then((r) => r.json())
-          .then((res) => {
-            if (res.success && res.data.length > 0) {
-              const mapped: Message[] = res.data.map((m: any) => ({
-                userId: m.userId,
-                userName: m.userName,
-                sender: m.sender,
-                text: m.text,
-                timestamp: m.createdAt,
-              }));
+      if (!userId.current || !nameSet) return;
 
-              setMessages((prev) => {
-                if (prev.length !== mapped.length || prev[prev.length - 1]?.text !== mapped[mapped.length - 1]?.text) {
-                  return mapped;
-                }
-                return prev;
-              });
+      fetch(`/api/chats?userId=${userId.current}`)
+        .then((r) => r.json())
+        .then((res) => {
+          if (!res.success || res.data.length === 0) return;
+
+          const mapped: Message[] = res.data.map((m: any) => ({
+            userId: m.userId,
+            userName: m.userName,
+            sender: m.sender,
+            text: m.text,
+            timestamp: m.createdAt,
+          }));
+
+          setMessages((prev) => {
+            const hasNew = mapped.length !== prev.length ||
+              mapped[mapped.length - 1]?.text !== prev[prev.length - 1]?.text;
+
+            if (hasNew) {
+              // Count new admin messages for unread badge
+              const newAdminMsgs = mapped.slice(prev.length).filter(
+                (m) => m.sender === "admin"
+              );
+              if (newAdminMsgs.length > 0 && !isOpenRef.current) {
+                setUnreadCount((c) => c + newAdminMsgs.length);
+              }
+              // Show typing for 1s when new admin msg arrives
+              if (newAdminMsgs.length > 0) {
+                setIsTyping(true);
+                setTimeout(() => setIsTyping(false), 1000);
+              }
+              return mapped;
             }
-          })
-          .catch(() => {});
-      }
-    }, 4000);
+            return prev;
+          });
+        })
+        .catch(() => {});
+    }, 3000); // Poll every 3 seconds
 
     return () => clearInterval(interval);
-  }, [connected, nameSet]);
+  }, [nameSet]);
 
   // ─── Auto-scroll ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -176,7 +147,6 @@ export default function ChatWidget() {
     setUserName(name);
     setNameSet(true);
     localStorage.setItem("chat_user_name", name);
-    socket?.emit("user_join", { userId: userId.current, userName: name });
     // Welcome message
     setMessages([
       {
@@ -203,12 +173,9 @@ export default function ChatWidget() {
     };
 
     setMessages((prev) => [...prev, msg]);
-    if (connected) {
-      socket?.emit("user_message", { userId: userId.current, userName, text });
-    }
 
     // Save to DB
-    fetch("/api/chats", {
+    await fetch("/api/chats", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
