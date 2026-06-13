@@ -157,6 +157,55 @@ export default function ChatView() {
     };
   }, []);
 
+  // ─── Polling Fallback for Admin ───────────────────────────────────────────
+  useEffect(() => {
+    if (connected) return;
+
+    const interval = setInterval(() => {
+      // Poll threads
+      fetch("/api/chats")
+        .then((res) => res.json())
+        .then((json) => {
+          if (json.success) {
+            setThreads((prev) => {
+              if (JSON.stringify(prev) !== JSON.stringify(json.data)) {
+                return json.data;
+              }
+              return prev;
+            });
+          }
+        })
+        .catch(() => {});
+
+      // Poll messages if a user is selected
+      if (selectedUserIdRef.current) {
+        fetch(`/api/chats?userId=${selectedUserIdRef.current}`)
+          .then((res) => res.json())
+          .then((json) => {
+            if (json.success) {
+              const mapped: Message[] = json.data.map((m: any) => ({
+                userId: m.userId,
+                userName: m.userName,
+                sender: m.sender,
+                text: m.text,
+                timestamp: m.createdAt,
+              }));
+
+              setMessages((prev) => {
+                if (prev.length !== mapped.length || prev[prev.length - 1]?.text !== mapped[mapped.length - 1]?.text) {
+                  return mapped;
+                }
+                return prev;
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [connected]);
+
   // Ref to track selected userId inside socket listener closure
   const selectedUserIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -178,11 +227,13 @@ export default function ChatView() {
   }, [messages]);
 
   const handleSendReply = async () => {
-    if (!replyText.trim() || !selectedUserId || !connected) return;
+    if (!replyText.trim() || !selectedUserId) return;
     const text = replyText.trim();
     setReplyText("");
 
-    adminSocket?.emit("admin_message", { userId: selectedUserId, text });
+    if (connected) {
+      adminSocket?.emit("admin_message", { userId: selectedUserId, text });
+    }
 
     // Save to DB
     const selectedThread = threads.find((t) => t._id === selectedUserId);
@@ -248,18 +299,12 @@ export default function ChatView() {
             </div>
             <div className="flex items-center gap-2">
               <div
-                className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold ${
-                  connected
-                    ? "bg-green-50 text-green-600"
-                    : "bg-red-50 text-red-500"
-                }`}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold bg-green-50 text-green-600"
               >
                 <Circle
-                  className={`w-2 h-2 fill-current ${
-                    connected ? "text-green-500" : "text-red-400"
-                  }`}
+                  className="w-2 h-2 fill-current text-green-500"
                 />
-                {connected ? "Live" : "Off"}
+                {connected ? "Live" : "Active"}
               </div>
               <button
                 onClick={fetchThreads}
@@ -440,17 +485,12 @@ export default function ChatView() {
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleSendReply()}
-                  placeholder={
-                    connected
-                      ? `${selectedThread?.userName || "Customer"} ko reply karein...`
-                      : "Connecting..."
-                  }
-                  disabled={!connected}
+                  placeholder={`${selectedThread?.userName || "Customer"} ko reply karein...`}
                   className="flex-1 px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-xs focus:outline-none focus:ring-2 focus:ring-[#4A5E47]/30 disabled:opacity-50"
                 />
                 <button
                   onClick={handleSendReply}
-                  disabled={!replyText.trim() || !connected}
+                  disabled={!replyText.trim()}
                   className="w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 shrink-0 cursor-pointer"
                   style={{
                     background:
@@ -460,12 +500,6 @@ export default function ChatView() {
                   <Send className="w-4 h-4 text-white" />
                 </button>
               </div>
-              {!connected && (
-                <p className="text-[10px] text-red-400 mt-1.5 flex items-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Socket reconnect ho raha hai...
-                </p>
-              )}
             </div>
           </>
         )}

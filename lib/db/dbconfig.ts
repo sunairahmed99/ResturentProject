@@ -1,11 +1,5 @@
 import mongoose from "mongoose";
 
-const DATABASEURL = process.env.DATABASEURL;
-
-if (!DATABASEURL) {
-  throw new Error("Please define the DATABASEURL environment variable inside .env");
-}
-
 /**
  * Global is used here to maintain a cached connection across hot reloads
  * in development. This prevents connections growing exponentially
@@ -18,6 +12,12 @@ if (!cached) {
 }
 
 async function dbConnect() {
+  const DATABASEURL = process.env.DATABASEURL;
+
+  if (!DATABASEURL) {
+    throw new Error("Please define the DATABASEURL environment variable inside .env");
+  }
+
   if (cached.conn) {
     return cached.conn;
   }
@@ -27,7 +27,7 @@ async function dbConnect() {
       bufferCommands: false,
     };
 
-    cached.promise = mongoose.connect(DATABASEURL!, opts).then((mongooseInstance) => {
+    cached.promise = mongoose.connect(DATABASEURL, opts).then((mongooseInstance) => {
       console.log("Connected to MongoDB successfully");
       return mongooseInstance;
     });

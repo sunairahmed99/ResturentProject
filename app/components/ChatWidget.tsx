@@ -124,6 +124,39 @@ export default function ChatWidget() {
     };
   }, []);
 
+  // ─── Polling Fallback ──────────────────────────────────────────────────────
+  useEffect(() => {
+    if (connected) return;
+
+    const interval = setInterval(() => {
+      if (userId.current && nameSet) {
+        fetch(`/api/chats?userId=${userId.current}`)
+          .then((r) => r.json())
+          .then((res) => {
+            if (res.success && res.data.length > 0) {
+              const mapped: Message[] = res.data.map((m: any) => ({
+                userId: m.userId,
+                userName: m.userName,
+                sender: m.sender,
+                text: m.text,
+                timestamp: m.createdAt,
+              }));
+
+              setMessages((prev) => {
+                if (prev.length !== mapped.length || prev[prev.length - 1]?.text !== mapped[mapped.length - 1]?.text) {
+                  return mapped;
+                }
+                return prev;
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [connected, nameSet]);
+
   // ─── Auto-scroll ──────────────────────────────────────────────────────────
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -157,7 +190,7 @@ export default function ChatWidget() {
   };
 
   const handleSend = async () => {
-    if (!inputText.trim() || !connected) return;
+    if (!inputText.trim()) return;
     const text = inputText.trim();
     setInputText("");
 
@@ -170,7 +203,9 @@ export default function ChatWidget() {
     };
 
     setMessages((prev) => [...prev, msg]);
-    socket?.emit("user_message", { userId: userId.current, userName, text });
+    if (connected) {
+      socket?.emit("user_message", { userId: userId.current, userName, text });
+    }
 
     // Save to DB
     fetch("/api/chats", {
@@ -266,13 +301,9 @@ export default function ChatWidget() {
               Chat Support
             </h3>
             <div className="flex items-center gap-1.5">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  connected ? "bg-green-400" : "bg-gray-400"
-                }`}
-              />
+              <span className="w-2 h-2 rounded-full bg-green-400" />
               <p className="text-[10px] text-[#E8D5C0]/80 font-medium">
-                {connected ? "Online" : "Connecting..."}
+                Online
               </p>
             </div>
           </div>
@@ -395,12 +426,11 @@ export default function ChatWidget() {
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSend()}
                 placeholder="Type a message..."
-                disabled={!connected}
                 className="flex-1 px-4 py-2.5 rounded-xl bg-[#F3F4F6] text-xs focus:outline-none focus:ring-2 focus:ring-[#4A5E47]/30 disabled:opacity-50"
               />
               <button
                 onClick={handleSend}
-                disabled={!inputText.trim() || !connected}
+                disabled={!inputText.trim()}
                 className="w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 shrink-0"
                 style={{
                   background:
@@ -410,11 +440,6 @@ export default function ChatWidget() {
                 <Send className="w-4 h-4 text-white" />
               </button>
             </div>
-            {!connected && (
-              <p className="text-[10px] text-center text-red-400 mt-1.5 flex items-center justify-center gap-1">
-                <Loader2 className="w-3 h-3 animate-spin" /> Reconnecting...
-              </p>
-            )}
           </div>
         )}
       </div>
